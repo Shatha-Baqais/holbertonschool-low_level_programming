@@ -65,11 +65,57 @@ live in read-only data, not on the stack.
 - `p_local` always equals `&local_int`. It never escapes the function, so it never dangles.
 - `local_buf[2]` to `local_buf[15]` are never written: their content is indeterminate.
 
-### 1.5 Program output (my run)
+### 1.5 Program output (my run) and verification
 
 ```
-(paste the output of ./stack_example here)
+stack_example: recursion and stack frames
+[enter] depth=0
+  &local_int=0x7ffca90b7d24  p_local=0x7ffca90b7d24  local_int=100
+  local_buf=0x7ffca90b7d30  local_buf[0]=A
+  &marker=0x7ffca90b7d74  marker=0
+[enter] depth=1
+  &local_int=0x7ffca90b7cf4  p_local=0x7ffca90b7cf4  local_int=101
+  local_buf=0x7ffca90b7d00  local_buf[0]=B
+  &marker=0x7ffca90b7d44  marker=10
+[enter] depth=2
+  &local_int=0x7ffca90b7cc4  p_local=0x7ffca90b7cc4  local_int=102
+  local_buf=0x7ffca90b7cd0  local_buf[0]=C
+  &marker=0x7ffca90b7d14  marker=20
+[enter] depth=3
+  &local_int=0x7ffca90b7c94  p_local=0x7ffca90b7c94  local_int=103
+  local_buf=0x7ffca90b7ca0  local_buf[0]=D
+  &marker=0x7ffca90b7ce4  marker=30
+[exit] depth=3
+  &local_int=0x7ffca90b7c94  p_local=0x7ffca90b7c94  local_int=103
+  local_buf=0x7ffca90b7ca0  local_buf[0]=D
+  &marker=0x7ffca90b7ce4  marker=30
+[exit] depth=2
+  &local_int=0x7ffca90b7cc4  p_local=0x7ffca90b7cc4  local_int=102
+  local_buf=0x7ffca90b7cd0  local_buf[0]=C
+  &marker=0x7ffca90b7d14  marker=20
+[exit] depth=1
+  &local_int=0x7ffca90b7cf4  p_local=0x7ffca90b7cf4  local_int=101
+  local_buf=0x7ffca90b7d00  local_buf[0]=B
+  &marker=0x7ffca90b7d44  marker=10
+[exit] depth=0
+  &local_int=0x7ffca90b7d24  p_local=0x7ffca90b7d24  local_int=100
+  local_buf=0x7ffca90b7d30  local_buf[0]=A
+  &marker=0x7ffca90b7d74  marker=0
 ```
+
+What this output proves:
+
+- **Stack grows downward:** `&marker` goes `...d74` (depth 0) → `...d44` (1) → `...d14` (2) → `...ce4` (3).
+  Each deeper `walk_stack` frame is `0x30` = **48 bytes** lower.
+- **Each call has its own `marker`:** four different addresses are alive at the same time at depth 3.
+- **`dump_frame` is below its caller:** at depth 0, `&local_int` (`...d24`) is lower than `&marker` (`...d74`),
+  because `dump_frame` is called from `walk_stack` and its frame is pushed below.
+- **Same address, different object:** at each depth, "enter" and "exit" print the same `&local_int`.
+  The "enter" `local_int` died when that call returned; the "exit" call created a new one in the same place.
+- **Dead stack memory is reused:** `dump_frame("enter", 0)` used `local_buf` at `...d30`. It returned before
+  `walk_stack(1)` was called, and `walk_stack(1)`'s `marker` is at `...d44`, inside the same region.
+  The memory of a returned frame is immediately reused by the next call. Any pointer to it would be dangling.
+- **`p_local == &local_int`** on every line: alias inside one frame, never escapes, never dangles.
 
 ---
 
@@ -95,49 +141,4 @@ through `b`. This is a use-after-free.
 | 8 | `free(a)` | `a = H1`, `b = H1` (values unchanged) | `H1` **freed**, returned to the allocator | `a` and `b` are **both dangling** | lifetime of H1 ends here |
 | 9 | `printf b` with `%p` | | | `b` is dangling | **Also undefined behavior**: after `free()`, the pointer value itself is indeterminate. gcc 15 reports `pointer 'b' used after 'free'` on this line even though there is no dereference |
 | 10 | `b[2]` read | | | | **use-after-free, invalid read of size 4**, 8 bytes inside the freed 20-byte block |
-| 11 | `b[3] = 1234` | | | | **use-after-free, invalid write of size 4**, 12 bytes inside the freed block |
-| 12 | `printf b[3]` | | | | **invalid read of size 4** again |
-| 13 | `return 0` | `main` frame destroyed | nothing allocated | | no leak (block freed exactly once) |
-
-### 2.3 Key observations
-
-- `free(a)` does **not** change `a` or `b`. Both still contain `H1`.
-  Both are dangling; `b` is not special just because it is the one used afterwards.
-- The value read from `b[2]` after the free is **undefined**. With glibc on x86-64,
-  `free()` stores allocator metadata (tcache "next" pointer and "key") in the first
-  16 bytes of the freed chunk, which overlap `a[0]` to `a[3]`. So `b[2]` and `b[3]`
-  are likely **not** the original values when the program runs normally.
-- `b[3] = 1234` writes into allocator metadata of a freed chunk. It can corrupt the heap.
-  Nothing crashes here only because no further `malloc`/`free` happens before exit.
-- Expected Valgrind result: 3 errors (read `b[2]`, write `b[3]`, read `b[3]`), no leak.
-
-### 2.4 Program output (my run)
-
-```
-(paste the output of ./aliasing_example here)
-```
-
----
-
-## 3. AI review: errors found and corrected
-
-## 3. AI review: errors found and corrected
-
-### Error 1: "printing a dangling pointer with %p is safe"
-
-- **What the AI said:** In its first memory map of `aliasing_example.c`, step 9
-  (`printf("after free(a): b=%p", (void *)b)`), the AI wrote:
-  "prints the address only, no dereference", implying this line is harmless and only
-  the later `b[2]` / `b[3]` accesses are errors.
-- **Why it is wrong:** In C, once `free(a)` is called, the value stored in every pointer
-  to that block (`a` and `b`) becomes indeterminate. Using that value at all, even just
-  passing it to `printf` without dereferencing, is undefined behavior. The AI only
-  considered dereferences as dangerous.
-- **Correction:** Step 9 is also a use of a dangling pointer. The program has
-  **4** uses of `b` after `free(a)`: lines 40, 42, 44 and 45. Valgrind reports only the
-  3 that actually touch heap memory (lines 42, 44, 45), because reading the pointer
-  value itself does not access the freed block, so Valgrind cannot see it.
-- **How I verified it:** Compiling with the provided Makefile (gcc 15, `-Wall -Werror`)
-  failed with `error: pointer 'b' used after 'free' [-Werror=use-after-free]` on
-  **line 40** as well as lines 42, 44 and 45. To run the program without modifying the
-  source, I compiled it with `-Wno-use-after-free`.
+| 11 | `b[3] = 1234` | | | | **use-after-free, invalid write of size
