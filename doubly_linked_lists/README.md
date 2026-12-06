@@ -1,0 +1,9 @@
+# Doubly Linked Lists
+
+Functions to work with doubly linked lists in C.
+
+## Files
+| File | Description |
+|------|-------------|
+| `lists.h` | Header file with the `dlistint_t` structure and prototypes |
+| `0-print_dlistint.c` | Prints all the elements of a `dlistint_t` list |
