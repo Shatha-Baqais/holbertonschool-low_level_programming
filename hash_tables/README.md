@@ -11,3 +11,4 @@ Implementation of a hash table in C using chaining for collision handling.
 | `2-key_index.c` | Gives the index of a key in the hash table array |
 | `3-hash_table_set.c` | Adds or updates an element in the hash table |
 | `4-hash_table_get.c` | Retrieves a value associated with a key |
+| `5-hash_table_print.c` | Prints a hash table |
