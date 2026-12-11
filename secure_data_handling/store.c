@@ -1,116 +1,121 @@
 #include <stdlib.h>
+#include <string.h>
 #include "store.h"
 
 /**
- * store_create - creates an empty store
- *
- * Return: pointer to the store, or NULL on failure
+ * store_init - initializes an empty store
+ * @st: the store
  */
-store_t *store_create(void)
+void store_init(store_t *st)
 {
-	store_t *st;
-
-	st = malloc(sizeof(store_t));
-	if (st == NULL)
-		return (NULL);
-	st->head = NULL;
-	st->count = 0;
-	return (st);
+	if (st != NULL)
+		st->head = NULL;
 }
 
 /**
- * store_get - finds a session by ID
+ * store_add - adds a session; the store takes ownership of it
  * @st: the store
- * @id: session ID
+ * @s: the session (destroyed here if it cannot be added)
  *
- * Return: the session, or NULL if not found
+ * Return: 1 on success, 0 on failure or duplicate id
  */
-session_t *store_get(store_t *st, int id)
+int store_add(store_t *st, session_t *s)
 {
 	node_t *n;
 
-	if (st == NULL)
-		return (NULL);
-	for (n = st->head; n != NULL; n = n->next)
+	if (s == NULL)
+		return (0);
+	if (st == NULL || s->id == NULL || store_get(st, s->id) != NULL)
 	{
-		if (n->s->id == id)
-			return (n->s);
+		session_destroy(s);
+		return (0);
+	}
+	n = malloc(sizeof(*n));
+	if (n == NULL)
+	{
+		session_destroy(s);
+		return (0);
+	}
+	n->sess = s;
+	n->next = st->head;
+	st->head = n;
+	return (1);
+}
+
+/**
+ * store_get - finds a session by id
+ * @st: the store
+ * @id: the id to look for
+ *
+ * Return: the session, or NULL if not found
+ */
+session_t *store_get(store_t *st, const char *id)
+{
+	node_t *cur;
+
+	if (st == NULL || id == NULL)
+		return (NULL);
+	for (cur = st->head; cur != NULL; cur = cur->next)
+	{
+		if (cur->sess && cur->sess->id && strcmp(cur->sess->id, id) == 0)
+			return (cur->sess);
 	}
 	return (NULL);
 }
 
 /**
- * store_insert - adds a new session to the store
+ * store_delete - removes a session by id
  * @st: the store
- * @id: session ID
- * @data: session data
+ * @id: the id to delete
+ * @out: if not NULL, receives the session (caller must destroy it);
+ *       if NULL, the session is destroyed here
  *
- * Return: 0 on success, -1 on failure or duplicate ID
+ * Return: 1 if deleted, 0 if not found
  */
-int store_insert(store_t *st, int id, const char *data)
+int store_delete(store_t *st, const char *id, session_t **out)
 {
-	node_t *n;
-	session_t *s;
+	node_t *cur, *prev = NULL;
 
-	if (st == NULL || data == NULL)
-		return (-1);
-	if (store_get(st, id) != NULL)
-		return (-1);
-	s = session_create(id, data);
-	if (s == NULL)
-		return (-1);
-	n = malloc(sizeof(node_t));
-	if (n == NULL)
+	if (out != NULL)
+		*out = NULL;
+	if (st == NULL || id == NULL)
+		return (0);
+	for (cur = st->head; cur != NULL; prev = cur, cur = cur->next)
 	{
-		session_free(s);
-		return (-1);
+		if (cur->sess && cur->sess->id && strcmp(cur->sess->id, id) == 0)
+		{
+			if (prev != NULL)
+				prev->next = cur->next;
+			else
+				st->head = cur->next;
+			if (out != NULL)
+				*out = cur->sess;
+			else
+				session_destroy(cur->sess);
+			free(cur);
+			return (1);
+		}
 	}
-	n->s = s;
-	n->next = st->head;
-	st->head = n;
-	st->count++;
 	return (0);
 }
 
 /**
- * store_update - updates the data of a stored session
+ * store_destroy - frees every node and session in the store
  * @st: the store
- * @id: session ID
- * @data: new data
- *
- * Return: 0 on success, -1 on failure
  */
-int store_update(store_t *st, int id, const char *data)
+void store_destroy(store_t *st)
 {
-	return (session_update(store_get(st, id), data));
-}
-
-/**
- * store_delete - removes a session from the store
- * @st: the store
- * @id: session ID
- *
- * Return: 0 on success, -1 if not found
- */
-int store_delete(store_t *st, int id)
-{
-	node_t *n, *prev = NULL;
+	node_t *cur, *next;
 
 	if (st == NULL)
-		return (-1);
-	for (n = st->head; n != NULL; prev = n, n = n->next)
+		return;
+	cur = st->head;
+	while (cur != NULL)
 	{
-		if (n->s->id == id)
-		{
-			if (prev == NULL)
-				st->head = n->next;
-			else
-				prev->next = n->next;
-			session_free(n->s);
-			free(n);
-			st->count--;
-			return (0);
-		}
+		next = cur->next;
+		session_destroy(cur->sess);
+		free(cur);
+		cur = next;
 	}
-	return (-1);
+	st->head = NULL;
 }
